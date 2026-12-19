@@ -1,0 +1,6 @@
+{
+  "name": "Bayan — Quran Reader, Meaning & Tafsir",
+  "description": "Read the Noble Quran in authentic Indo-Pak script with Saheeh International meaning, Tafsir Ibn Kathir, Ma'arif al-Qur'an, bookmarks, reflection notes, and Google Drive folder sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
