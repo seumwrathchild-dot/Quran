@@ -64,6 +64,7 @@ export function TopBar({
   const navItems: Array<{ id: AppView; label: string }> = [
     { id: 'reader', label: 'Read' },
     { id: 'surahs', label: 'Surahs' },
+    { id: 'bukhari', label: 'Bukhari' },
     { id: 'bookmarks', label: bookmarkCount > 0 ? `Bookmarks (${bookmarkCount})` : 'Bookmarks' },
     { id: 'notes', label: noteCount > 0 ? `Notes (${noteCount})` : 'Notes' },
   ];

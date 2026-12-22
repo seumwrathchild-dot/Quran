@@ -5,6 +5,11 @@ import {
   AppView,
   BayanUserData,
   BookmarkItem,
+  BukhariBookmark,
+  BukhariHadith,
+  BukhariLastRead,
+  BukhariNote,
+  BukhariSection,
   Chapter,
   DEFAULT_PREFERENCES,
   DriveSyncMeta,
@@ -17,6 +22,7 @@ import {
   Verse,
 } from './types';
 import { fetchChapters, fetchSurahVerses } from './services/quranApi';
+import { fetchBukhariSections } from './services/bukhariApi';
 import { clearAccessToken, googleSignIn, initAuth, logout } from './services/googleAuth';
 import {
   deleteDriveDataFile,
@@ -32,6 +38,7 @@ import { TopBar } from './components/TopBar';
 import { SurahDirectory } from './components/SurahDirectory';
 import { QuranReader } from './components/QuranReader';
 import { MarginStudyPanel, StudyTab } from './components/MarginStudyPanel';
+import { BukhariView } from './components/BukhariView';
 import { BookmarksView } from './components/BookmarksView';
 import { NotesView } from './components/NotesView';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -72,6 +79,47 @@ function readLocalLastRead(uid: string): LastReadLocation | null {
 function writeLocalLastRead(uid: string, loc: LastReadLocation): void {
   try {
     window.localStorage.setItem(getLocalLastReadKey(uid), JSON.stringify(loc));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function getLocalBukhariLastReadKey(uid: string): string {
+  return `bayan_bukhari_last_read_${uid}`;
+}
+
+function readLocalBukhariLastRead(uid: string): BukhariLastRead | null {
+  try {
+    const raw = window.localStorage.getItem(getLocalBukhariLastReadKey(uid));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<BukhariLastRead>;
+    if (
+      typeof parsed.sectionNumber === 'number' &&
+      typeof parsed.hadithNumber === 'number' &&
+      parsed.sectionNumber >= 1 &&
+      parsed.hadithNumber >= 1
+    ) {
+      return {
+        sectionNumber: parsed.sectionNumber,
+        sectionTitle:
+          typeof parsed.sectionTitle === 'string'
+            ? parsed.sectionTitle
+            : `Book ${parsed.sectionNumber}`,
+        hadithNumber: parsed.hadithNumber,
+        textSnippet: typeof parsed.textSnippet === 'string' ? parsed.textSnippet : '',
+        updatedAt:
+          typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalBukhariLastRead(uid: string, loc: BukhariLastRead): void {
+  try {
+    window.localStorage.setItem(getLocalBukhariLastReadKey(uid), JSON.stringify(loc));
   } catch {
     // Ignore storage quota issues
   }
@@ -138,6 +186,14 @@ export default function App() {
     endAyah: 1,
   });
   const hasAutoResumedRef = useRef(false);
+
+  // Bukhari Sharif state (book index loaded lazily only when visiting Bukhari tab)
+  const [bukhariSections, setBukhariSections] = useState<BukhariSection[]>([]);
+  const [isLoadingBukhariSections, setIsLoadingBukhariSections] = useState(false);
+  const [bukhariSectionsError, setBukhariSectionsError] = useState<string | null>(null);
+  const [bukhariRetryCount, setBukhariRetryCount] = useState(0);
+  const [activeBukhariSection, setActiveBukhariSection] = useState<number | null>(null);
+  const [scrollTargetHadith, setScrollTargetHadith] = useState<number | null>(null);
 
   // Quiet feedback toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -208,27 +264,52 @@ export default function App() {
           }
         }
 
+        const localCachedBukhari = uid ? readLocalBukhariLastRead(uid) : null;
+        let resolvedBukhariLastRead: BukhariLastRead | null =
+          result.data?.bukhariLastRead ?? null;
+        let localBukhariIsNewer = false;
+
+        if (localCachedBukhari) {
+          if (!resolvedBukhariLastRead) {
+            resolvedBukhariLastRead = localCachedBukhari;
+            localBukhariIsNewer = true;
+          } else {
+            const lbTime = Date.parse(localCachedBukhari.updatedAt) || 0;
+            const dbTime = Date.parse(resolvedBukhariLastRead.updatedAt) || 0;
+            if (lbTime > dbTime) {
+              resolvedBukhariLastRead = localCachedBukhari;
+              localBukhariIsNewer = true;
+            }
+          }
+        }
+
         if (result.data) {
-          const mergedData: BayanUserData = localIsNewer
-            ? { ...result.data, lastRead: resolvedLastRead }
-            : result.data;
+          const mergedData: BayanUserData = {
+            ...result.data,
+            lastRead: resolvedLastRead,
+            bukhariLastRead: resolvedBukhariLastRead,
+          };
           setUserData(mergedData);
           setStudyTab(mergedData.preferences.preferredTafsir);
-          setHasUnsavedChanges(localIsNewer);
+          setHasUnsavedChanges(localIsNewer || localBukhariIsNewer);
           if (uid && resolvedLastRead && !localIsNewer) {
             writeLocalLastRead(uid, resolvedLastRead);
+          }
+          if (uid && resolvedBukhariLastRead && !localBukhariIsNewer) {
+            writeLocalBukhariLastRead(uid, resolvedBukhariLastRead);
           }
           if (notify) {
             showToast(`Loaded your reading data from "${DRIVE_FOLDER_NAME}".`);
           }
         } else {
-          if (resolvedLastRead) {
+          if (resolvedLastRead || resolvedBukhariLastRead) {
             setUserData((prev) => ({
               ...prev,
               lastRead: resolvedLastRead,
+              bukhariLastRead: resolvedBukhariLastRead,
             }));
           }
-          setHasUnsavedChanges(localIsNewer);
+          setHasUnsavedChanges(localIsNewer || localBukhariIsNewer);
           if (notify) {
             showToast(`No saved file in "${DRIVE_FOLDER_NAME}" yet.`);
           }
@@ -380,10 +461,27 @@ export default function App() {
         setNeedsAuth(false);
       }
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error && err.message.includes('popup-closed-by-user')
-          ? 'Sign-in was cancelled. Please click Sign in with Google when ready.'
-          : 'Sign-in could not be completed. Please allow pop-ups and try again.';
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+          ? err.code
+          : '';
+      const message = err instanceof Error ? err.message : '';
+      let msg = 'Sign-in could not be completed. Please try again.';
+
+      if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        msg = `This domain (${host}) is not authorized for Google Sign-In yet. Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`;
+      } else if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        message.includes('popup-closed-by-user')
+      ) {
+        msg = 'Sign-in was cancelled. Please tap Sign in with Google when ready.';
+      } else if (code === 'auth/popup-blocked' || message.includes('popup-blocked')) {
+        msg = 'Sign-in pop-up was blocked by your browser. Please allow pop-ups and try again.';
+      } else if (code) {
+        msg = `Sign-in failed (${code}). Please try again.`;
+      }
       setAuthNotice(msg);
     } finally {
       setIsLoggingIn(false);
@@ -596,6 +694,201 @@ export default function App() {
     [showToast]
   );
 
+  // Lazily load Bukhari book index when user opens the Bukhari tab
+  useEffect(() => {
+    if (needsAuth || activeView !== 'bukhari' || bukhariSections.length > 0) return;
+    let cancelled = false;
+    setIsLoadingBukhariSections(true);
+    setBukhariSectionsError(null);
+
+    fetchBukhariSections()
+      .then((list) => {
+        if (!cancelled) {
+          setBukhariSections(list);
+          setIsLoadingBukhariSections(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setBukhariSectionsError(
+            err instanceof Error ? err.message : 'Unable to load Sahih al-Bukhari.'
+          );
+          setIsLoadingBukhariSections(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsAuth, activeView, bukhariSections.length, bukhariRetryCount]);
+
+  const bukhariBookmarks = userData.bukhariBookmarks ?? [];
+  const bukhariNotes = userData.bukhariNotes ?? [];
+
+  const bukhariBookmarkedNumbers = useMemo(
+    () => new Set(bukhariBookmarks.map((b) => b.hadithNumber)),
+    [bukhariBookmarks]
+  );
+
+  const bukhariNotesByNumber = useMemo(() => {
+    const map = new Map<number, BukhariNote>();
+    for (const n of bukhariNotes) {
+      map.set(n.hadithNumber, n);
+    }
+    return map;
+  }, [bukhariNotes]);
+
+  const handleSelectBukhariSection = useCallback(
+    (sectionNumber: number | null, targetHadith: number | null = null) => {
+      setActiveBukhariSection(sectionNumber);
+      setScrollTargetHadith(targetHadith);
+      if (sectionNumber !== null) {
+        window.scrollTo({ top: 0, behavior: 'auto' });
+      }
+    },
+    []
+  );
+
+  const handleOpenBukhariHadith = useCallback((sectionNumber: number, hadithNumber: number) => {
+    setActiveBukhariSection(sectionNumber);
+    setScrollTargetHadith(hadithNumber);
+    setActiveView('bukhari');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const handleMarkBukhariCircle = useCallback(
+    (hadith: BukhariHadith, section: BukhariSection) => {
+      const nextLoc: BukhariLastRead = {
+        sectionNumber: section.sectionNumber,
+        sectionTitle: section.title,
+        hadithNumber: hadith.hadithNumber,
+        textSnippet: truncateText(hadith.text, 180),
+        updatedAt: new Date().toISOString(),
+      };
+      if (user?.uid) {
+        writeLocalBukhariLastRead(user.uid, nextLoc);
+      }
+      setUserData((prev) => ({
+        ...prev,
+        bukhariLastRead: nextLoc,
+      }));
+      setHasUnsavedChanges(true);
+      showToast(`Saved Bukhari position at Hadith #${hadith.hadithNumber}.`);
+    },
+    [user?.uid, showToast]
+  );
+
+  const handleToggleBukhariBookmark = useCallback(
+    (hadith: BukhariHadith, section: BukhariSection) => {
+      const existingList = userData.bukhariBookmarks ?? [];
+      const exists = existingList.some((b) => b.hadithNumber === hadith.hadithNumber);
+      if (exists) {
+        setUserData((prev) => ({
+          ...prev,
+          bukhariBookmarks: (prev.bukhariBookmarks ?? []).filter(
+            (b) => b.hadithNumber !== hadith.hadithNumber
+          ),
+        }));
+        setHasUnsavedChanges(true);
+        showToast(`Removed bookmark for Hadith #${hadith.hadithNumber}.`);
+        return;
+      }
+
+      const nextLoc: BukhariLastRead = {
+        sectionNumber: section.sectionNumber,
+        sectionTitle: section.title,
+        hadithNumber: hadith.hadithNumber,
+        textSnippet: truncateText(hadith.text, 180),
+        updatedAt: new Date().toISOString(),
+      };
+      if (user?.uid) {
+        writeLocalBukhariLastRead(user.uid, nextLoc);
+      }
+      const nextItem: BukhariBookmark = {
+        hadithNumber: hadith.hadithNumber,
+        sectionNumber: section.sectionNumber,
+        sectionTitle: section.title,
+        textSnippet: truncateText(hadith.text, 220),
+        arabicTextSnippet: hadith.arabicText ? truncateText(hadith.arabicText, 180) : undefined,
+        createdAt: new Date().toISOString(),
+      };
+      setUserData((prev) => ({
+        ...prev,
+        bukhariLastRead: nextLoc,
+        bukhariBookmarks: [nextItem, ...(prev.bukhariBookmarks ?? [])],
+      }));
+      setHasUnsavedChanges(true);
+      showToast(`Bookmarked Sahih al-Bukhari #${hadith.hadithNumber}.`);
+    },
+    [userData.bukhariBookmarks, user?.uid, showToast]
+  );
+
+  const handleRemoveBukhariBookmark = useCallback(
+    (hadithNumber: number) => {
+      setUserData((prev) => ({
+        ...prev,
+        bukhariBookmarks: (prev.bukhariBookmarks ?? []).filter(
+          (b) => b.hadithNumber !== hadithNumber
+        ),
+      }));
+      setHasUnsavedChanges(true);
+      showToast(`Removed bookmark for Hadith #${hadithNumber}.`);
+    },
+    [showToast]
+  );
+
+  const handleSaveBukhariNote = useCallback(
+    (hadith: BukhariHadith, section: BukhariSection, body: string) => {
+      const now = new Date().toISOString();
+      setUserData((prev) => {
+        const current = prev.bukhariNotes ?? [];
+        const existing = current.find((n) => n.hadithNumber === hadith.hadithNumber);
+        const updated: BukhariNote = {
+          hadithNumber: hadith.hadithNumber,
+          sectionNumber: section.sectionNumber,
+          sectionTitle: section.title,
+          body,
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        return {
+          ...prev,
+          bukhariNotes: [updated, ...current.filter((n) => n.hadithNumber !== hadith.hadithNumber)],
+        };
+      });
+      setHasUnsavedChanges(true);
+      showToast(`Saved note for Sahih al-Bukhari #${hadith.hadithNumber}.`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateBukhariNote = useCallback(
+    (hadithNumber: number, body: string) => {
+      const now = new Date().toISOString();
+      setUserData((prev) => ({
+        ...prev,
+        bukhariNotes: (prev.bukhariNotes ?? []).map((n) =>
+          n.hadithNumber === hadithNumber ? { ...n, body, updatedAt: now } : n
+        ),
+      }));
+      setHasUnsavedChanges(true);
+      showToast(`Updated note for Hadith #${hadithNumber}.`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteBukhariNote = useCallback(
+    (hadithNumber: number) => {
+      setUserData((prev) => ({
+        ...prev,
+        bukhariNotes: (prev.bukhariNotes ?? []).filter((n) => n.hadithNumber !== hadithNumber),
+      }));
+      setHasUnsavedChanges(true);
+      showToast(`Deleted note for Hadith #${hadithNumber}.`);
+    },
+    [showToast]
+  );
+
   const handleUpdatePreferences = useCallback((patch: Partial<ReadingPreferences>) => {
     setUserData((prev) => ({
       ...prev,
@@ -674,6 +967,9 @@ export default function App() {
         setPendingDriveAction(null);
         if (user?.uid && userData.lastRead) {
           writeLocalLastRead(user.uid, userData.lastRead);
+        }
+        if (user?.uid && userData.bukhariLastRead) {
+          writeLocalBukhariLastRead(user.uid, userData.bukhariLastRead);
         }
         // Automatically open Consolidated Tafsir for the finished reading session
         if (activeView === 'reader') {
@@ -773,8 +1069,8 @@ export default function App() {
             theme: userData.preferences.theme === 'parchment' ? 'night' : 'parchment',
           })
         }
-        bookmarkCount={userData.bookmarks.length}
-        noteCount={userData.notes.length}
+        bookmarkCount={userData.bookmarks.length + bukhariBookmarks.length}
+        noteCount={userData.notes.length + bukhariNotes.length}
       />
 
       {activeView === 'surahs' && (
@@ -854,14 +1150,43 @@ export default function App() {
         </div>
       )}
 
+      {activeView === 'bukhari' && (
+        <BukhariView
+          sections={bukhariSections}
+          isLoadingSections={isLoadingBukhariSections}
+          sectionsError={bukhariSectionsError}
+          onRetrySections={() => setBukhariRetryCount((c) => c + 1)}
+          activeSectionNumber={activeBukhariSection}
+          onSelectSection={handleSelectBukhariSection}
+          scrollTargetHadith={scrollTargetHadith}
+          onClearScrollTarget={() => setScrollTargetHadith(null)}
+          lastRead={userData.bukhariLastRead ?? null}
+          bookmarkedNumbers={bukhariBookmarkedNumbers}
+          notesByNumber={bukhariNotesByNumber}
+          script={userData.preferences.script}
+          fontSize={userData.preferences.translationFontSize}
+          onChangeFontSize={(next) => handleUpdatePreferences({ translationFontSize: next })}
+          hasUnsavedChanges={hasUnsavedChanges}
+          onMarkHadithCircle={handleMarkBukhariCircle}
+          onToggleBookmark={handleToggleBukhariBookmark}
+          onSaveNote={handleSaveBukhariNote}
+          onDeleteNote={handleDeleteBukhariNote}
+          onRequestSaveToDrive={() => setPendingDriveAction({ kind: 'save' })}
+        />
+      )}
+
       {activeView === 'bookmarks' && (
         <BookmarksView
           bookmarks={userData.bookmarks}
+          bukhariBookmarks={bukhariBookmarks}
           script={userData.preferences.script}
           hasUnsavedChanges={hasUnsavedChanges}
           onOpenVerse={(surahNum, ayahNum) => openSurahAtAyah(surahNum, ayahNum, false)}
           onRemoveBookmark={handleRemoveBookmark}
+          onOpenHadith={handleOpenBukhariHadith}
+          onRemoveBukhariBookmark={handleRemoveBukhariBookmark}
           onBrowseSurahs={() => setActiveView('surahs')}
+          onBrowseBukhari={() => setActiveView('bukhari')}
           onRequestSaveToDrive={() => setPendingDriveAction({ kind: 'save' })}
         />
       )}
@@ -869,11 +1194,16 @@ export default function App() {
       {activeView === 'notes' && (
         <NotesView
           notes={userData.notes}
+          bukhariNotes={bukhariNotes}
           hasUnsavedChanges={hasUnsavedChanges}
           onOpenVerse={(surahNum, ayahNum) => openSurahAtAyah(surahNum, ayahNum, true)}
           onUpdateNote={handleUpdateNoteByKey}
           onDeleteNote={handleDeleteNote}
+          onOpenHadith={handleOpenBukhariHadith}
+          onUpdateBukhariNote={handleUpdateBukhariNote}
+          onDeleteBukhariNote={handleDeleteBukhariNote}
           onBrowseSurahs={() => setActiveView('surahs')}
+          onBrowseBukhari={() => setActiveView('bukhari')}
           onRequestSaveToDrive={() => setPendingDriveAction({ kind: 'save' })}
         />
       )}
@@ -900,10 +1230,12 @@ export default function App() {
           pendingDriveAction?.kind === 'save'
             ? [
                 userData.lastRead
-                  ? `Last read: ${userData.lastRead.surahName} (${userData.lastRead.surahNumber}:${userData.lastRead.ayahNumber})`
-                  : 'Last read: Not tracked yet',
-                `Consolidated tafsir range: Surah ${readingSession.surahNumber} (Ayah ${Math.min(readingSession.startAyah, readingSession.endAyah)}–${Math.max(readingSession.startAyah, readingSession.endAyah)})`,
-                `Bookmarks: ${userData.bookmarks.length} saved · Notes: ${userData.notes.length} saved`,
+                  ? `Quran last read: ${userData.lastRead.surahName} (${userData.lastRead.surahNumber}:${userData.lastRead.ayahNumber})`
+                  : 'Quran last read: Not tracked yet',
+                userData.bukhariLastRead
+                  ? `Bukhari last read: Hadith #${userData.bukhariLastRead.hadithNumber} (${userData.bukhariLastRead.sectionTitle})`
+                  : 'Bukhari last read: Not tracked yet',
+                `Bookmarks: ${userData.bookmarks.length + bukhariBookmarks.length} saved · Notes: ${userData.notes.length + bukhariNotes.length} saved`,
                 `Script & layout: ${userData.preferences.script === 'indopak' ? 'Indo-Pak' : 'Uthmani'} · ${
                   userData.preferences.readingMode === 'mushaf' ? 'Ruled Mushaf' : 'Study View'
                 }`,

@@ -27,6 +27,27 @@ const QUICK_SURAHS = [
   { id: 67, label: 'Al-Mulk' },
 ];
 
+const SURAH_ALIASES: Record<number, { displayAlias?: string; terms: string[] }> = {
+  9: { displayAlias: "Al-Bara'ah", terms: ['baraah', 'baraa', 'tawba', 'taubah', 'براءة'] },
+  17: {
+    displayAlias: "Bani Isra'il",
+    terms: ['bani israil', 'bani israel', 'banu israil', 'israa', 'بني إسرائيل', 'بني اسرائيل'],
+  },
+  40: { displayAlias: "Al-Mu'min", terms: ['mumin', 'momin', 'al mumin', 'المؤمن'] },
+  41: { displayAlias: 'Ha-Mim As-Sajdah', terms: ['hamim', 'ha mim', 'sajdah', 'حم السجدة'] },
+  76: { displayAlias: 'Ad-Dahr', terms: ['dahr', 'ad dahr', 'الدهر'] },
+  94: { displayAlias: 'Al-Inshirah', terms: ['inshirah', 'alam nashrah', 'الانشراح'] },
+  111: { displayAlias: 'Al-Lahab', terms: ['lahab', 'abu lahab', 'tabbat', 'اللهب'] },
+};
+
+function normalizeSearch(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/['’`-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function SurahDirectory({
   chapters,
   isLoadingChapters,
@@ -44,17 +65,24 @@ export function SurahDirectory({
   const [revelationFilter, setRevelationFilter] = useState<RevelationFilter>('all');
 
   const filteredChapters = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const raw = searchQuery.trim();
+    const q = normalizeSearch(raw);
     return chapters.filter((ch) => {
       if (revelationFilter !== 'all' && ch.revelationPlace !== revelationFilter) {
         return false;
       }
       if (!q) return true;
+      const alias = SURAH_ALIASES[ch.id];
+      const aliasMatch = alias
+        ? alias.terms.some((term) => normalizeSearch(term).includes(q) || term.includes(raw)) ||
+          (alias.displayAlias ? normalizeSearch(alias.displayAlias).includes(q) : false)
+        : false;
       return (
         String(ch.id) === q ||
-        ch.nameSimple.toLowerCase().includes(q) ||
-        ch.translatedName.toLowerCase().includes(q) ||
-        ch.nameArabic.includes(searchQuery.trim())
+        normalizeSearch(ch.nameSimple).includes(q) ||
+        normalizeSearch(ch.translatedName).includes(q) ||
+        ch.nameArabic.includes(raw) ||
+        aliasMatch
       );
     });
   }, [chapters, searchQuery, revelationFilter]);
@@ -267,6 +295,7 @@ export function SurahDirectory({
           <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {filteredChapters.map((ch) => {
               const isLastReadSurah = lastRead?.surahNumber === ch.id;
+              const aliasLabel = SURAH_ALIASES[ch.id]?.displayAlias;
               return (
                 <button
                   key={ch.id}
@@ -287,6 +316,11 @@ export function SurahDirectory({
                     <div className="min-w-0">
                       <p className="truncate font-display text-xl font-semibold text-[#1C1917] transition-colors group-hover:text-[#14532D] dark:text-[#EBE6DC] dark:group-hover:text-[#4D9A73]">
                         {ch.nameSimple}
+                        {aliasLabel && (
+                          <span className="ml-1.5 font-prose text-xs font-normal text-[#676158] dark:text-[#988F82]">
+                            ({aliasLabel})
+                          </span>
+                        )}
                       </p>
                       <p className="truncate text-xs text-[#676158] dark:text-[#988F82]">
                         {ch.translatedName} · {ch.versesCount} Ayahs

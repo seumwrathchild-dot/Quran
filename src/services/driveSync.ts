@@ -47,6 +47,14 @@ function normalizeUserData(raw: unknown): BayanUserData {
     },
     bookmarks: Array.isArray(obj.bookmarks) ? obj.bookmarks : [],
     notes: Array.isArray(obj.notes) ? obj.notes : [],
+    bukhariLastRead:
+      obj.bukhariLastRead &&
+      typeof obj.bukhariLastRead.sectionNumber === 'number' &&
+      typeof obj.bukhariLastRead.hadithNumber === 'number'
+        ? obj.bukhariLastRead
+        : null,
+    bukhariBookmarks: Array.isArray(obj.bukhariBookmarks) ? obj.bukhariBookmarks : [],
+    bukhariNotes: Array.isArray(obj.bukhariNotes) ? obj.bukhariNotes : [],
   };
 }
 

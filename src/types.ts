@@ -2,7 +2,50 @@ export type ScriptStyle = 'indopak' | 'uthmani';
 export type ReadingMode = 'study' | 'mushaf';
 export type TafsirEdition = 'ibn-kathir' | 'maarif';
 export type ThemeMode = 'parchment' | 'night';
-export type AppView = 'surahs' | 'reader' | 'bookmarks' | 'notes';
+export type AppView = 'surahs' | 'reader' | 'bukhari' | 'bookmarks' | 'notes';
+
+export interface BukhariSection {
+  sectionNumber: number;
+  title: string;
+  firstHadith: number;
+  lastHadith: number;
+  hadithCount: number;
+}
+
+export interface BukhariHadith {
+  hadithNumber: number;
+  arabicNumber: number | null;
+  bookNumber: number;
+  bookHadithNumber: number;
+  text: string;
+  arabicText?: string;
+}
+
+export interface BukhariLastRead {
+  sectionNumber: number;
+  sectionTitle: string;
+  hadithNumber: number;
+  textSnippet: string;
+  updatedAt: string;
+}
+
+export interface BukhariBookmark {
+  hadithNumber: number;
+  sectionNumber: number;
+  sectionTitle: string;
+  textSnippet: string;
+  arabicTextSnippet?: string;
+  createdAt: string;
+}
+
+export interface BukhariNote {
+  hadithNumber: number;
+  sectionNumber: number;
+  sectionTitle: string;
+  body: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface Chapter {
   id: number;
@@ -107,6 +150,9 @@ export interface BayanUserData {
   preferences: ReadingPreferences;
   bookmarks: BookmarkItem[];
   notes: ReflectionNote[];
+  bukhariLastRead?: BukhariLastRead | null;
+  bukhariBookmarks?: BukhariBookmark[];
+  bukhariNotes?: BukhariNote[];
 }
 
 export interface DriveSyncMeta {
@@ -133,4 +179,7 @@ export const EMPTY_USER_DATA: BayanUserData = {
   preferences: DEFAULT_PREFERENCES,
   bookmarks: [],
   notes: [],
+  bukhariLastRead: null,
+  bukhariBookmarks: [],
+  bukhariNotes: [],
 };
